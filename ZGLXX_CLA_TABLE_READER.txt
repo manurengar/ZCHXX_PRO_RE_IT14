@@ -1,0 +1,489 @@
+CLASS zglxx_cla_table_reader DEFINITION
+  PUBLIC
+  FINAL
+  CREATE PUBLIC .
+
+  PUBLIC SECTION.
+
+    TYPES:
+      ty_tab_btcxpm TYPE STANDARD TABLE OF btcxpm WITH EMPTY KEY .
+    TYPES:
+      BEGIN OF ty_excel_str,
+        start_date TYPE begda,
+        end_date   TYPE endda,
+        o_excel    TYPE REF TO zcl_excel,
+      END OF ty_excel_str .
+    TYPES:
+      ty_excel_tab TYPE STANDARD TABLE OF ty_excel_str WITH EMPTY KEY .
+    TYPES:
+      BEGIN OF ty_sql_result_str,
+        pernr     TYPE pernr_d,
+        full_name TYPE char100,
+        abkrs     TYPE abkrs,
+        persk     TYPE persk,
+        sub_text  TYPE char20,
+        lgart     TYPE lgart,
+        wt_text   TYPE char08,
+        betrg     TYPE pad_amt7s,
+        waers     TYPE waers,
+        begda     TYPE begda,
+        endda     TYPE endda,
+        aedtm     TYPE aedtm,
+        uname     TYPE uname,
+      END OF ty_sql_result_str .
+    TYPES:
+      ty_sql_result_tab TYPE STANDARD TABLE OF ty_sql_result_str WITH EMPTY KEY .
+    TYPES:
+      BEGIN OF ty_result_str,
+        start_date TYPE begda,
+        end_date   TYPE endda,
+        result     TYPE REF TO ty_sql_result_tab,
+      END OF ty_result_str .
+    TYPES:
+      ty_result_tab TYPE TABLE OF ty_result_str .
+    TYPES:
+      ty_range_abkrs TYPE RANGE OF abkrs .
+    TYPES:
+      ty_range_smtpadr TYPE RANGE OF ad_smtpadr .
+
+    METHODS constructor
+      IMPORTING
+        !payroll_area TYPE ty_range_abkrs
+        !start_date   TYPE begda
+        !emails       TYPE ty_range_smtpadr
+        !send_emails  TYPE char01
+        !server_path  TYPE string
+        !save_server  TYPE char01 .
+    METHODS iterate_over_months .
+    METHODS zip_all_xlsx_files
+      EXPORTING
+        VALUE(et_command_result) TYPE ty_tab_btcxpm
+        !ev_code                 TYPE extcmdexex-exitcode
+        !ev_status               TYPE extcmdexex-status .
+
+  PROTECTED SECTION.
+
+  PRIVATE SECTION.
+
+    TYPES:
+      BEGIN OF ty_bin_excel_str,
+        start_date TYPE begda,
+        end_date   TYPE endda,
+        xdata      TYPE xstring,
+        t_rawdata  TYPE solix_tab,
+        bytecount  TYPE i,
+      END OF ty_bin_excel_str .
+    TYPES:
+      ty_bin_excel_tab TYPE STANDARD TABLE OF ty_bin_excel_str WITH DEFAULT KEY .
+
+    DATA range_abkrs TYPE ty_range_abkrs .
+    DATA start_date TYPE begda .
+    DATA end_date TYPE endda .
+    DATA iterations TYPE i .
+    DATA results_table TYPE ty_result_tab .
+    DATA o_sawe TYPE REF TO cl_sawe_date .
+    DATA lo_excel TYPE REF TO zcl_excel .
+    DATA lo_worksheet TYPE REF TO zcl_excel_worksheet .
+    DATA ls_table_settings TYPE zexcel_s_table_settings .
+    DATA lo_column TYPE REF TO zcl_excel_column .
+    DATA xdata TYPE xstring .
+    DATA t_rawdata TYPE solix_tab .
+    DATA bytecount TYPE i .
+    DATA excels_tab TYPE ty_excel_tab .
+    DATA bin_excel_tab TYPE ty_bin_excel_tab .
+    DATA emails TYPE ty_range_smtpadr .
+    DATA server_path TYPE string .
+    DATA send_email TYPE char01 .
+    DATA save_server TYPE char01 .
+    DATA iteration_number TYPE i .
+
+    METHODS create_excel_files .
+    METHODS set_number_of_months .
+    METHODS query_single_month
+      CHANGING
+        VALUE(rr_values) TYPE ty_sql_result_tab .
+    METHODS calculate_month
+      IMPORTING
+        !iv_add_month   TYPE i
+      RETURNING
+        VALUE(rt_month) TYPE kmonth .
+    METHODS create_worksheet
+      IMPORTING
+        !iv_result_str  TYPE ty_result_str
+      RETURNING
+        VALUE(rt_dummy) TYPE i .
+    METHODS create_mail_attachment .
+    METHODS save_files_on_server
+      RAISING
+        cx_sy_file_io .
+ENDCLASS.
+
+CLASS zglxx_cla_table_reader IMPLEMENTATION.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->CALCULATE_MONTH
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_ADD_MONTH                   TYPE        I
+* | [<-()] RT_MONTH                       TYPE        KMONTH
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD calculate_month.
+    DATA(calculation_date) = COND dats( WHEN iv_add_month LT 0 THEN me->start_date - 1
+                                        WHEN iv_add_month GT 0 THEN me->end_date + 1
+                                        ELSE me->start_date ).
+
+    me->start_date =  o_sawe->get_first_day_of_a_month( CONV #( calculation_date+0(6) ) ).
+    me->end_date =  o_sawe->get_last_day_of_a_month( CONV #( calculation_date+0(6) ) ).
+    rt_month  = CONV kmonth( me->start_date+0(6) ).
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Public Method ZGLXX_CLA_TABLE_READER->CONSTRUCTOR
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] PAYROLL_AREA                   TYPE        TY_RANGE_ABKRS
+* | [--->] START_DATE                     TYPE        BEGDA
+* | [--->] EMAILS                         TYPE        TY_RANGE_SMTPADR
+* | [--->] SEND_EMAILS                    TYPE        CHAR01
+* | [--->] SERVER_PATH                    TYPE        STRING
+* | [--->] SAVE_SERVER                    TYPE        CHAR01
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD constructor.
+    o_sawe = cl_sawe_date=>get_instance( ).
+
+    me->range_abkrs[] = payroll_area[].
+    me->start_date    = o_sawe->get_first_day_of_a_month( CONV #( start_date+0(6) ) ).
+    me->end_date      = o_sawe->get_last_day_of_a_month( CONV #( start_date+0(6) ) ).
+    me->emails[]      = emails[].
+    me->send_email = send_emails.
+    me->server_path  = server_path.
+    me->save_server = COND #( WHEN send_emails IS INITIAL THEN save_server ELSE '' ).
+    me->set_number_of_months( ).
+
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->CREATE_EXCEL_FILES
+* +-------------------------------------------------------------------------------------------------+
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD create_excel_files.
+    DATA:
+      cl_writer TYPE REF TO zcl_excel_writer_huge_file,
+      cl_error  TYPE REF TO zcx_excel.
+
+    cl_writer = NEW #( ).
+
+    " Store a table containing the excels objects that will be created
+    DATA(result_table_lines) = lines( me->results_table ).
+    DATA(results_counter) = 0.
+
+    LOOP AT me->results_table ASSIGNING FIELD-SYMBOL(<result>).
+      cl_progress_indicator=>progress_indicate(
+        EXPORTING
+          i_text               = |Iteration #{ me->iteration_number } Transformation to EXCEL #{ results_counter }|
+          i_processed          = results_counter
+          i_total              = result_table_lines
+          i_output_immediately = abap_true ).
+
+      me->create_worksheet( <result> ).
+
+      results_counter = results_counter + 1.
+    ENDLOOP.
+
+    CLEAR me->results_table[].
+
+    " Create the binary excel format
+    DATA(excel_table_lines) = lines( me->excels_tab ).
+    DATA(excel_counter) = 0.
+
+    LOOP AT me->excels_tab ASSIGNING FIELD-SYMBOL(<excel>).
+      cl_progress_indicator=>progress_indicate(
+        EXPORTING
+          i_text               = |Iteration #{ me->iteration_number } Excel transformation to BINARY #{ excel_counter }|
+          i_processed          = excel_counter
+          i_total              = excel_table_lines
+          i_output_immediately = abap_true ).
+
+      APPEND INITIAL LINE TO me->bin_excel_tab ASSIGNING FIELD-SYMBOL(<bin_excel>).
+      <bin_excel>-start_date = <excel>-start_date.
+      <bin_excel>-end_date   = <excel>-end_date.
+      <bin_excel>-xdata      = cl_writer->zif_excel_writer~write_file( <excel>-o_excel ).
+      <bin_excel>-t_rawdata  = cl_bcs_convert=>xstring_to_solix( iv_xstring  = <bin_excel>-xdata ).
+      <bin_excel>-bytecount  = xstrlen( <bin_excel>-xdata ).
+      excel_counter = excel_counter + 1.
+    ENDLOOP.
+
+    CLEAR me->excels_tab[].
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->CREATE_MAIL_ATTACHMENT
+* +-------------------------------------------------------------------------------------------------+
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD create_mail_attachment.
+    " Emailing the result
+    DATA: email_sender             TYPE REF TO cl_bcs,
+          email_object             TYPE REF TO cl_document_bcs,
+          email_recipient          TYPE REF TO if_recipient_bcs,
+          email_sending_exception  TYPE REF TO cx_bcs,
+          email_body_table         TYPE bcsy_text,
+          did_we_send_the_email    TYPE os_boolean,
+          email_xml_object_size    TYPE i,
+          attachment_size          TYPE so_obj_len,
+          contents_as_binary_table TYPE solix_tab,
+          email_address            TYPE ad_smtpadr.
+
+    TRY.
+        email_sender = cl_bcs=>create_persistent( ).
+
+        FIELD-SYMBOLS <body> LIKE LINE OF email_body_table.
+        APPEND INITIAL LINE TO email_body_table ASSIGNING <body>.
+        <body>-line = |Executed on date: { sy-datum DATE = ENVIRONMENT } by user { sy-uname } at time { sy-uzeit TIME = ENVIRONMENT } |.
+
+        email_object = cl_document_bcs=>create_document(
+                                                          i_type    = 'RAW'
+                                                          i_text    = email_body_table
+                                                          i_subject = |PMI CH - IT0014 Query - Execution date { sy-datum DATE = ENVIRONMENT }| ).
+
+        DATA attachment_header_table       TYPE soli_tab.
+        DATA attachment_header_description TYPE soli.
+
+        LOOP AT me->bin_excel_tab ASSIGNING FIELD-SYMBOL(<excel>).
+          DATA(s_att) = |it0014_{ <excel>-start_date }_{ <excel>-end_date }| && '.XLSX'.
+          attachment_header_description-line = |{ s_att }|.
+          APPEND attachment_header_description TO attachment_header_table.
+
+          email_object->add_attachment(
+                              i_attachment_type    = 'EXT'  "#EC NOTEXT
+                              i_attachment_subject = CONV #( |it0014_{ <excel>-start_date }_{ <excel>-end_date }| )
+                              i_attachment_size    = CONV #( <excel>-bytecount )
+                              i_att_content_hex    = <excel>-t_rawdata
+                              i_attachment_header  = attachment_header_table ).
+
+          email_sender->set_document( email_object ).
+          CLEAR attachment_header_table[].
+        ENDLOOP.
+
+        LOOP AT me->emails ASSIGNING FIELD-SYMBOL(<email>).
+          email_recipient = cl_cam_address_bcs=>create_internet_address( <email>-low ).
+          email_sender->add_recipient( email_recipient ).
+        ENDLOOP.
+
+        did_we_send_the_email = email_sender->send( i_with_error_screen = 'X' ).
+
+        COMMIT WORK.
+
+        IF did_we_send_the_email EQ abap_false.
+          MESSAGE i500(sbcoms) WITH email_address."Document not sent to &1
+        ELSE.
+          MESSAGE s022(so).
+          WAIT UP TO 2 SECONDS.
+          SUBMIT rsconn01
+          WITH mode   = '*'
+          WITH output = ' ' AND RETURN.
+        ENDIF.
+    ENDTRY.
+
+    CLEAR me->bin_excel_tab[].
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->CREATE_WORKSHEET
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_RESULT_STR                  TYPE        TY_RESULT_STR
+* | [<-()] RT_DUMMY                       TYPE        I
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD create_worksheet.
+    " Local data declaration
+    DATA: ls_error TYPE zcl_excel_worksheet=>mty_s_ignored_errors,
+          lt_error TYPE zcl_excel_worksheet=>mty_th_ignored_errors.
+
+    me->lo_excel = NEW #( ).
+
+    " Get active sheet
+    lo_worksheet = lo_excel->get_active_worksheet( ).
+    lo_worksheet->set_title( ip_title = |Query for period { iv_result_str-start_date } - { iv_result_str-end_date }| ).
+
+    ls_table_settings-table_style       = zcl_excel_table=>builtinstyle_medium2.
+    ls_table_settings-show_row_stripes  = abap_true.
+    ls_table_settings-nofilters         = abap_true.
+
+    ASSIGN iv_result_str-result->* TO FIELD-SYMBOL(<result>).
+    lo_worksheet->bind_table( ip_table          = <result>
+                              is_table_settings = ls_table_settings ).
+
+    lo_worksheet->freeze_panes( ip_num_columns = 1 ip_num_rows = 1 ). "freeze column headers when scrolling
+    IF lines( <result> ) >= 1.
+      ls_error-cell_coords = |B2:B{ lines( <result> ) + 1 }|.
+      ls_error-number_stored_as_text = abap_true.
+      INSERT ls_error INTO TABLE lt_error.
+      lo_worksheet->set_ignored_errors( lt_error ).
+    ENDIF.
+
+    me->excels_tab = VALUE #( BASE me->excels_tab ( start_date = iv_result_str-start_date end_date = iv_result_str-end_date o_excel = me->lo_excel ) ).
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Public Method ZGLXX_CLA_TABLE_READER->ITERATE_OVER_MONTHS
+* +-------------------------------------------------------------------------------------------------+
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD iterate_over_months.
+    DATA ref_tab TYPE REF TO ty_sql_result_tab.
+    DATA total TYPE i.
+
+    total = abs( me->iterations ).
+    me->iteration_number = 0.
+
+    WHILE me->iterations LT 0.
+      " Progress bar - can be slow ~ over 1/4 million entries per month
+      cl_progress_indicator=>progress_indicate(
+        EXPORTING
+          i_text               = |Months iteration #{ me->iteration_number }|
+          i_processed          = me->iteration_number
+          i_total              = total
+          i_output_immediately = abap_true ).
+
+      APPEND INITIAL LINE TO me->results_table ASSIGNING FIELD-SYMBOL(<new_result_line>).
+      <new_result_line>-start_date = me->start_date.
+      <new_result_line>-end_date = me->end_date.
+      CREATE DATA <new_result_line>-result.
+
+      ASSIGN <new_result_line>-result->* TO FIELD-SYMBOL(<result>).
+      me->query_single_month( CHANGING rr_values = <result> ). " Process the current month
+
+      " Cannot perform 12 months or 13 in a single execution
+      " Memory is not enough
+      IF me->send_email IS NOT INITIAL.
+        me->create_excel_files( ).
+        me->create_mail_attachment( ). " file are about 14 MB, not possible to include more than 1
+      ELSEIF me->save_server IS NOT INITIAL.
+        me->create_excel_files( ).
+        me->save_files_on_server( ).
+      ENDIF.
+
+      DATA(next_processed_month) = me->calculate_month( iv_add_month = -1 ).
+      me->iterations = me->iterations + 1. " This is the negative ( number of months)
+      me->iteration_number = me->iteration_number + 1. " Counter for the progress bar
+    ENDWHILE.
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->QUERY_SINGLE_MONTH
+* +-------------------------------------------------------------------------------------------------+
+* | [<-->] RR_VALUES                      TYPE        TY_SQL_RESULT_TAB
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD query_single_month.
+    DATA v_molga TYPE molga VALUE '02'.
+
+    SELECT
+      t~pernr AS pernr,
+      c~nachn && ', ' && c~vorna AS full_name,
+      t~abkrs AS abkrs,
+      t~persk AS persk,
+      d~ptext  AS sub_text,
+      h~lgart AS lgart,
+      f~kztxt AS wt_text,
+      h~betrg AS betrg,
+      h~waers AS waers,
+      h~begda AS begda,
+      h~endda AS endda,
+      h~aedtm AS aedtm,
+      h~uname AS uname
+      FROM pa0014 AS h
+      INNER JOIN pa0001 AS t
+              ON t~pernr = h~pernr
+             AND t~begda <= h~endda
+             AND t~endda >= h~begda
+      INNER JOIN pa0002 AS c
+              ON c~pernr = t~pernr
+             AND c~begda <= @me->end_date
+             AND c~endda >= @me->start_date
+      INNER JOIN t503t AS d
+              ON d~persk = t~persk
+             AND d~sprsl = @sy-langu
+      INNER JOIN t512t AS f
+              ON f~lgart = h~lgart
+             AND f~sprsl = @sy-langu
+             AND f~molga = @v_molga
+     WHERE t~abkrs IN @me->range_abkrs
+       AND t~begda <= @me->end_date
+       AND t~endda >= @me->start_date
+       AND h~begda <= @me->end_date
+       AND h~endda >= @me->start_date
+     INTO TABLE @rr_values.
+
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->SAVE_FILES_ON_SERVER
+* +-------------------------------------------------------------------------------------------------+
+* | [!CX!] CX_SY_FILE_IO
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD save_files_on_server.
+    DATA(server_files_transferred) = 0.
+    DATA(total_files) = lines( me->bin_excel_tab ).
+
+    LOOP AT me->bin_excel_tab ASSIGNING FIELD-SYMBOL(<binary_excel>).
+
+      cl_progress_indicator=>progress_indicate(
+         EXPORTING
+          i_text               = |Iteration #{ me->iteration_number } Tansfering to AL11 #{ server_files_transferred }|
+          i_processed          = server_files_transferred
+          i_total              = total_files
+          i_output_immediately = abap_true ).
+
+      DATA(file_name) = me->server_path && to_upper( |/IT0014_QUERY_{ <binary_excel>-start_date }_{ <binary_excel>-end_date }_{ sy-uname }_{ sy-datum }| ) && '.xlsx'.
+      OPEN DATASET file_name FOR OUTPUT IN BINARY MODE.
+      IF sy-subrc = 0.
+        TRANSFER <binary_excel>-xdata TO file_name.
+        CLOSE DATASET file_name.
+      ELSE.
+        RAISE EXCEPTION TYPE cx_sy_file_io.
+      ENDIF.
+    ENDLOOP.
+
+    CLEAR me->bin_excel_tab[].
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Private Method ZGLXX_CLA_TABLE_READER->SET_NUMBER_OF_MONTHS
+* +-------------------------------------------------------------------------------------------------+
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD set_number_of_months.
+    me->iterations = COND #( WHEN find( val = |{ me->start_date }| regex = `\d{4}01\d{2}` ) NE -1 THEN -13
+                             ELSE CONV i( me->start_date+4(2) ) * -1 ).
+  ENDMETHOD.
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Instance Public Method ZGLXX_CLA_TABLE_READER->ZIP_ALL_XLSX_FILES
+* +-------------------------------------------------------------------------------------------------+
+* | [<---] ET_COMMAND_RESULT              TYPE        TY_TAB_BTCXPM
+* | [<---] EV_CODE                        TYPE        EXTCMDEXEX-EXITCODE
+* | [<---] EV_STATUS                      TYPE        EXTCMDEXEX-STATUS
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD zip_all_xlsx_files.
+    " ZIP all XLSX files
+    DATA: commandname           TYPE sxpgcolist-name,
+          additional_parameters TYPE sxpgcolist-parameters,
+          status                TYPE extcmdexex-status,
+          exitcode              TYPE extcmdexex-exitcode,
+          exec_protocol         TYPE TABLE OF btcxpm.
+
+    IF me->save_server IS NOT INITIAL.
+      additional_parameters = CONV btcxpgpar( | /interfaces/{ sy-sysid }/PMI/CH/zip_all_content.sh { me->server_path } { sy-datum } { sy-uname } | ).
+
+      CALL FUNCTION 'SXPG_COMMAND_EXECUTE'
+        EXPORTING
+          commandname           = 'Z_MRG_ZIP'
+          additional_parameters = additional_parameters
+        IMPORTING
+          status                = status
+          exitcode              = exitcode
+        TABLES
+          exec_protocol         = exec_protocol.
+
+      et_command_result = exec_protocol.
+      ev_code = exitcode.
+      ev_status = status.
+    ENDIF.
+  ENDMETHOD.
+
+ENDCLASS.
