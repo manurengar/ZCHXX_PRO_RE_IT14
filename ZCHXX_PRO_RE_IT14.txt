@@ -1,0 +1,26 @@
+REPORT zchxx_pro_re_it14.
+
+" Asked on ticket CS0541289 to automate an ad hoc query
+" 1st of January, it should redo all reports for past year including january
+" February just to output February and January
+
+INCLUDE zchxx_pro_in_cla_it14.
+
+
+START-OF-SELECTION.
+  o_reader = NEW #( payroll_area = s_abkrs[] start_date = p_begda emails = s_email[] send_emails = p_email save_server = p_aps server_path = p_path ).
+  o_reader->iterate_over_months( ).
+  o_reader->zip_all_xlsx_files( IMPORTING
+                                  ev_status         = DATA(status)
+                                  ev_code           = DATA(code)
+                                  et_command_result = DATA(command_table) ).
+
+  DATA(final_message) = COND #( WHEN p_email IS NOT INITIAL THEN 'Emails were sent, check transaction SOST. It might last some minutes'
+                                WHEN p_aps IS NOT INITIAL AND code EQ 0 THEN |Files zipped on AL11 under path { p_path }| ).
+  WRITE / final_message.
+
+  IF p_aps IS NOT INITIAL.
+    LOOP AT command_table ASSIGNING FIELD-SYMBOL(<results>).
+      WRITE / <results>-message.
+    ENDLOOP.
+  ENDIF.

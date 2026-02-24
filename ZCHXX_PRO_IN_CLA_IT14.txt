@@ -1,0 +1,67 @@
+" Although initially used to hold a local class,
+" resued to create the selection screen
+
+DATA: gv_abkrs TYPE abkrs,
+      gv_email TYPE ad_smtpadr.
+
+DATA o_reader TYPE REF TO zglxx_cla_table_reader.
+
+SELECTION-SCREEN BEGIN OF BLOCK b01 WITH FRAME TITLE text-001.
+PARAMETERS: p_begda TYPE begda.
+SELECT-OPTIONS: s_abkrs FOR gv_abkrs NO INTERVALS.
+SELECTION-SCREEN END OF BLOCK b01.
+
+SELECTION-SCREEN SKIP.
+
+SELECTION-SCREEN BEGIN OF BLOCK b02 WITH FRAME TITLE text-002.
+PARAMETERS: p_email  RADIOBUTTON GROUP rbg1 DEFAULT 'X' USER-COMMAND usr. " email
+SELECT-OPTIONS s_email FOR gv_email NO INTERVALS MODIF ID ema.
+PARAMETERS: p_aps  RADIOBUTTON GROUP rbg1,                              " Application server
+            p_path TYPE string LOWER CASE MODIF ID pat.
+SELECTION-SCREEN END OF BLOCK b02.
+
+
+AT SELECTION-SCREEN ON VALUE-REQUEST FOR p_path.
+
+  DATA: l_last_path_server TYPE rlgrap-filename.
+
+  CALL FUNCTION '/SAPDMC/LSM_PARAMETER_GET'
+    EXPORTING
+      uname          = sy-uname
+      name           = 'LAST_PATH_APPLSERVER'
+    IMPORTING
+      value          = l_last_path_server
+    EXCEPTIONS
+      no_value_found = 1
+      OTHERS         = 2.
+
+  CALL FUNCTION '/SAPDMC/LSM_F4_SERVER_FILE'
+    EXPORTING
+      directory        = l_last_path_server
+*     filemask         = l_filemask
+    IMPORTING
+      serverfile       = p_path
+    EXCEPTIONS
+      canceled_by_user = 1
+      OTHERS           = 2.
+
+AT SELECTION-SCREEN OUTPUT.
+  LOOP AT SCREEN.
+    IF p_email EQ 'X'.
+      IF screen-group1 EQ 'EMA'.
+        screen-active = 1.
+        MODIFY SCREEN.
+      ELSEIF screen-group1 EQ 'PAT'.
+        screen-active = 0.
+        MODIFY SCREEN.
+      ENDIF.
+    ELSE.
+      IF screen-group1 EQ 'EMA'.
+        screen-active = 0.
+        MODIFY SCREEN.
+      ELSEIF screen-group1 EQ 'PAT'.
+        screen-active = 1.
+        MODIFY SCREEN.
+      ENDIF.
+    ENDIF.
+  ENDLOOP.

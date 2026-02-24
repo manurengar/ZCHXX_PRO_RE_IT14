@@ -1,0 +1,11 @@
+Text-symbols
+001	Data selection
+002	File options
+
+Selection-text
+P_APS	Store files on AL11?
+P_BEGDA	D       .
+P_EMAIL	Send files by email?
+P_PATH	AL11 folder path
+S_ABKRS	D       .
+S_EMAIL	D       .
